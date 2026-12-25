@@ -138,6 +138,27 @@ def main():
         open(sp, "w").write(json.dumps(s, indent=2, sort_keys=True) + "\n")
     t_case("corrupt_iso_strain_slope", m11)
 
+    # 12. Use wrong chance level 1/L instead of 1/(2L) for row+col hit0 in summary
+    def m12(cp):
+        sp = os.path.join(cp, "submission", "results_summary.json")
+        s = json.load(open(sp))
+        s["datasets"]["kmcB_picard_s0.70_T0.006_a0.45"]["rand_hit0_rc"] = 1.0 / 48.0
+        open(sp, "w").write(json.dumps(s, indent=2, sort_keys=True) + "\n")
+    t_case("corrupt_rc_rand_chance_level", m12)
+
+    # 13. Corrupt row+column shear-band hit0 in raw + summary (with rehash)
+    def m13(raw, s):
+        k = "kmcF_L64_s0.72_a0.45"
+        for rep in raw["datasets"][k]["replicas"]:
+            rep["rc_dist_prev_finalav"] = 64
+        s["datasets"][k]["hit0_rc_prev_finalav"] = 0.0
+        s["datasets"][k]["hit0_rc_prev_finalav_ci95"] = [0.0, 0.0]
+        s["datasets"][k]["hit1_rc_prev_finalav"] = 0.0
+        s["datasets"][k]["hit1_rc_prev_finalav_ci95"] = [0.0, 0.0]
+        s["suite_f_audits"]["age_0p45_brittle"]["by_L"]["64"]["hit0_rc_prev_finalav"] = 0.0
+        s["suite_f_audits"]["age_0p45_brittle"]["by_L"]["64"]["hit1_rc_prev_finalav"] = 0.0
+    t_case("corrupt_rc_shear_band_hit0", lambda cp: rewrite_raw_and_rehash(cp, m13))
+
     passed = sum(1 for _, ok, _, _ in results if ok)
     for name, ok, rc, msg in results:
         print(f"[{'PASS' if ok else 'FAIL'}] {name} (rc={rc}): {msg}")

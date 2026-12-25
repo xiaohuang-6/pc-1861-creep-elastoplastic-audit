@@ -134,19 +134,47 @@ def recompute_ds_check(name, d, s):
         assert is_close(med([r["t_at_25"] for r in rs if r["failed"] and r["t_at_25"] > 0]), s["med_t_at_25"]), name
         assert is_close(med([r["tau_05"] for r in rs if r["failed"] and r["tau_05"] > 0]), s["med_tau_05"]), name
         assert is_close(med([r["t_min"] for r in rs if r["failed"] and r["t_min"] > 0]), s["med_t_min"]), name
+        assert sum(1 for r in rs if r["final_av_orient"] == 0) == s["n_row_bands"], name
+        assert sum(1 for r in rs if r["final_av_orient"] == 1) == s["n_col_bands"], name
+        assert sum(1 for r in rs if r["final_av_tie"] == 1) == s["n_final_av_ties"], name
+        assert sum(1 for r in rs if r["prev_tie"] == 1) == s["n_prev_ties"], name
+        assert is_close(mean([r["final_av_max_frac"] for r in rs if r["S_final"] >= 16]), s["mean_final_av_max_frac_Sge16"]), name
+        assert is_close(mean([r["final_av_max_frac_col"] for r in rs if r["S_final"] >= 16]), s["mean_final_av_max_frac_col_Sge16"]), name
+        assert is_close(mean([r["final_av_max_frac_rc"] for r in rs if r["S_final"] >= 16]), s["mean_final_av_max_frac_rc_Sge16"]), name
+        assert is_close(mean([r["creep_max_frac_rc"] for r in rs]), s["mean_creep_max_frac_rc"]), name
+        assert is_close(mean([r["late_max_frac_rc"] for r in rs]), s["mean_late_max_frac_rc"]), name
+        assert is_close(mean([r["prev_max_frac_rc"] for r in rs]), s["mean_prev_max_frac_rc"]), name
         rc = [r["row_corr_creep_late"] for r in rs if r["row_corr_creep_late"] > -900]
+        cc = [r["col_corr_creep_late"] for r in rs if r["col_corr_creep_late"] > -900]
+        rcc = [r["rc_corr_creep_late"] for r in rs if r["rc_corr_creep_late"] > -900]
         rcpf = [r["row_corr_prev_final"] for r in rs if r["row_corr_prev_final"] > -900]
+        ccpf = [r["col_corr_prev_final"] for r in rs if r["col_corr_prev_final"] > -900]
+        rccf = [r["rc_corr_prev_final"] for r in rs if r["rc_corr_prev_final"] > -900]
         hcr0 = [1 if r["row_dist_creep_late"] == 0 else 0 for r in rs if r["row_dist_creep_late"] >= 0]
         hcr1 = [1 if r["row_dist_creep_late"] <= 1 else 0 for r in rs if r["row_dist_creep_late"] >= 0]
+        hcr0_rc = [1 if r["rc_dist_creep_late"] == 0 else 0 for r in rs if r["rc_dist_creep_late"] >= 0]
+        hcr1_rc = [1 if r["rc_dist_creep_late"] <= 1 else 0 for r in rs if r["rc_dist_creep_late"] >= 0]
         h10_0 = [1 if r["row_dist_10_late"] == 0 else 0 for r in rs if r["row_dist_10_late"] >= 0]
         h10_1 = [1 if r["row_dist_10_late"] <= 1 else 0 for r in rs if r["row_dist_10_late"] >= 0]
+        h10_0_rc = [1 if r["rc_dist_10_late"] == 0 else 0 for r in rs if r["rc_dist_10_late"] >= 0]
+        h10_1_rc = [1 if r["rc_dist_10_late"] <= 1 else 0 for r in rs if r["rc_dist_10_late"] >= 0]
         hpf0 = [1 if r["row_dist_prev_finalav"] == 0 else 0 for r in rs if r["row_dist_prev_finalav"] >= 0]
         hpf1 = [1 if r["row_dist_prev_finalav"] <= 1 else 0 for r in rs if r["row_dist_prev_finalav"] >= 0]
+        hpf0_rc = [1 if r["rc_dist_prev_finalav"] == 0 else 0 for r in rs if r["rc_dist_prev_finalav"] >= 0]
+        hpf1_rc = [1 if r["rc_dist_prev_finalav"] <= 1 else 0 for r in rs if r["rc_dist_prev_finalav"] >= 0]
         aucs = [r["auc_gap"] for r in rs if r["auc_gap"] >= 0]
         assert is_close(mean(rc), s["mean_row_corr_creep_late"]), name
         ci_rc = boot_ci(rc, lambda v: sum(v) / len(v), seed=(hseed + 2) & 0xFFFFFFFF)
         assert is_close(ci_rc[0], s["mean_row_corr_creep_late_ci95"][0]) and is_close(ci_rc[1], s["mean_row_corr_creep_late_ci95"][1]), name
+        assert is_close(mean(cc), s["mean_col_corr_creep_late"]), name
+        assert is_close(mean(rcc), s["mean_rc_corr_creep_late"]), name
+        ci_rcc = boot_ci(rcc, lambda v: sum(v) / len(v), seed=(hseed + 8) & 0xFFFFFFFF)
+        assert is_close(ci_rcc[0], s["mean_rc_corr_creep_late_ci95"][0]) and is_close(ci_rcc[1], s["mean_rc_corr_creep_late_ci95"][1]), name
         assert is_close(mean(rcpf), s["mean_row_corr_prev_final"]), name
+        assert is_close(mean(ccpf), s["mean_col_corr_prev_final"]), name
+        assert is_close(mean(rccf), s["mean_rc_corr_prev_final"]), name
+        ci_rccf = boot_ci(rccf, lambda v: sum(v) / len(v), seed=(hseed + 9) & 0xFFFFFFFF)
+        assert is_close(ci_rccf[0], s["mean_rc_corr_prev_final_ci95"][0]) and is_close(ci_rccf[1], s["mean_rc_corr_prev_final_ci95"][1]), name
         assert is_close(mean(hcr0), s["hit0_creep_late"]), name
         ci_hcr0 = boot_ci(hcr0, lambda v: sum(v) / len(v), seed=(hseed + 6) & 0xFFFFFFFF)
         assert is_close(ci_hcr0[0], s["hit0_creep_late_ci95"][0]) and is_close(ci_hcr0[1], s["hit0_creep_late_ci95"][1]), name
@@ -154,14 +182,31 @@ def recompute_ds_check(name, d, s):
         ci_hcr1 = boot_ci(hcr1, lambda v: sum(v) / len(v), seed=(hseed + 7) & 0xFFFFFFFF)
         assert is_close(ci_hcr1[0], s["hit1_creep_late_ci95"][0]) and is_close(ci_hcr1[1], s["hit1_creep_late_ci95"][1]), name
         assert len(hcr0) == s["n_creep_late"], name
+        assert is_close(mean(hcr0_rc), s["hit0_rc_creep_late"]), name
+        ci_hcr0_rc = boot_ci(hcr0_rc, lambda v: sum(v) / len(v), seed=(hseed + 10) & 0xFFFFFFFF)
+        assert is_close(ci_hcr0_rc[0], s["hit0_rc_creep_late_ci95"][0]) and is_close(ci_hcr0_rc[1], s["hit0_rc_creep_late_ci95"][1]), name
+        assert is_close(mean(hcr1_rc), s["hit1_rc_creep_late"]), name
+        ci_hcr1_rc = boot_ci(hcr1_rc, lambda v: sum(v) / len(v), seed=(hseed + 11) & 0xFFFFFFFF)
+        assert is_close(ci_hcr1_rc[0], s["hit1_rc_creep_late_ci95"][0]) and is_close(ci_hcr1_rc[1], s["hit1_rc_creep_late_ci95"][1]), name
+        assert len(hcr0_rc) == s["n_rc_creep_late"], name
         assert is_close(mean(h10_0), s["hit0_10_late"]), name
         assert is_close(mean(h10_1), s["hit1_10_late"]), name
+        assert is_close(mean(h10_0_rc), s["hit0_rc_10_late"]), name
+        assert is_close(mean(h10_1_rc), s["hit1_rc_10_late"]), name
         assert is_close(mean(hpf0), s["hit0_prev_finalav"]), name
         assert is_close(mean(hpf1), s["hit1_prev_finalav"]), name
+        assert is_close(mean(hpf0_rc), s["hit0_rc_prev_finalav"]), name
+        ci_hpf0_rc = boot_ci(hpf0_rc, lambda v: sum(v) / len(v), seed=(hseed + 12) & 0xFFFFFFFF)
+        assert is_close(ci_hpf0_rc[0], s["hit0_rc_prev_finalav_ci95"][0]) and is_close(ci_hpf0_rc[1], s["hit0_rc_prev_finalav_ci95"][1]), name
+        assert is_close(mean(hpf1_rc), s["hit1_rc_prev_finalav"]), name
+        ci_hpf1_rc = boot_ci(hpf1_rc, lambda v: sum(v) / len(v), seed=(hseed + 13) & 0xFFFFFFFF)
+        assert is_close(ci_hpf1_rc[0], s["hit1_rc_prev_finalav_ci95"][0]) and is_close(ci_hpf1_rc[1], s["hit1_rc_prev_finalav_ci95"][1]), name
+        assert len(hpf0_rc) == s["n_rc_prev_finalav"], name
         assert is_close(mean(aucs), s["mean_auc_gap"]), name
         p_tm = [(r["t_min"], r["tau_f"]) for r in rs if r["failed"] and r["t_min"] > 0 and r["tau_f"] > 0]
         assert is_close(spearman([a for a, _ in p_tm], [b for _, b in p_tm]), s["spearman_tmin_tau"]), name
         assert is_close(1.0 / L, s["rand_hit0"]) and is_close(3.0 / L, s["rand_hit1"]), name
+        assert is_close(1.0 / (2.0 * L), s["rand_hit0_rc"]) and is_close(3.0 / (2.0 * L), s["rand_hit1_rc"]), name
     return True, "ok", max_serr
 
 
@@ -202,6 +247,7 @@ def main():
     record("cpp_arrhenius_fix_present", "exp(-gap * sqrt(gap) / cfg.T)" in cpp_text and "un(rng) >= p" in cpp_text, "Arrhenius formula verified")
     record("cpp_picard_kernel_present", "-4.0 * qx * qx * qy * qy / (q2 * q2)" in cpp_text and "2.0 * sin(PI * kx / L)" in cpp_text, "Picard Eshelby kernel verified")
     record("cpp_kmc_logsumexp_present", "log(-log(u1)) - rmax - log(sum_w)" in cpp_text, "log-sum-exp KMC verified")
+    record("cpp_col_counters_present", "int col = i % L;" in cpp_text and "col_before_final" in cpp_text and "rc_dist_prev_finalav" in cpp_text and "rc_corr_prev_final" in cpp_text, "row+column shear-band counters verified")
 
     # 4. Exact archive parity checks
     par = raw["parity"]
@@ -307,8 +353,19 @@ def main():
     record(
         "kernel_corr_sign_flip",
         p70["mean_row_corr_prev_final"] > 0.3 and t70["mean_row_corr_prev_final"] < -0.3 and tm70["mean_row_corr_prev_final"] < -0.3
-        and p55["mean_row_corr_creep_late"] > 0.3 and t55["mean_row_corr_creep_late"] < -0.3 and tm55["mean_row_corr_creep_late"] < -0.3,
-        f"p70={p70['mean_row_corr_prev_final']:+.3f} t70={t70['mean_row_corr_prev_final']:+.3f} tm70={tm70['mean_row_corr_prev_final']:+.3f}",
+        and p70["mean_rc_corr_prev_final"] > 0.9 and t70["mean_rc_corr_prev_final"] < -0.3 and tm70["mean_rc_corr_prev_final"] < -0.3
+        and p55["mean_row_corr_creep_late"] > 0.3 and t55["mean_row_corr_creep_late"] < -0.3 and tm55["mean_row_corr_creep_late"] < -0.3
+        and p55["mean_rc_corr_creep_late"] > 0.3 and t55["mean_rc_corr_creep_late"] < -0.3 and tm55["mean_rc_corr_creep_late"] < -0.3,
+        f"rc_p70={p70['mean_rc_corr_prev_final']:+.3f} t70={t70['mean_rc_corr_prev_final']:+.3f} tm70={tm70['mean_rc_corr_prev_final']:+.3f}",
+    )
+    record(
+        "shear_band_rc_symmetry_a0p45_s0p70",
+        p70["n_row_bands"] == 12 and p70["n_col_bands"] == 12 and p70["n_final_av_ties"] == 0
+        and p70["hit0_rc_prev_finalav"] > 0.90 and p70["hit1_rc_prev_finalav"] > 0.95
+        and p70["mean_final_av_max_frac_rc_Sge16"] > 0.75
+        and t70["mean_final_av_max_frac_rc_Sge16"] < 0.05 and tm70["mean_final_av_max_frac_rc_Sge16"] < 0.05
+        and t70["hit0_rc_prev_finalav"] == 0.0 and tm70["hit0_rc_prev_finalav"] == 0.0,
+        f"r/c={p70['n_row_bands']}/{p70['n_col_bands']} h0_rc={p70['hit0_rc_prev_finalav']:.3f} fav_rc={p70['mean_final_av_max_frac_rc_Sge16']:.3f}",
     )
 
     # Suite A physical ordering check (fixed Arrhenius grows with T and shrinks with age)
@@ -318,15 +375,26 @@ def main():
     sa_bug = ds_sum["swA_buggy_sync_T0.006_a0.0"]["mean_tot_ev"]
     record("sweep_bug1_monotonicity", sa_bug > 20.0 * sa_t006 and sa_t018 > 5.0 * sa_t006 and sa_a45 < 0.05 * sa_t006, f"bug={sa_bug:.1f} t006={sa_t006:.1f} t018={sa_t018:.1f} a45={sa_a45:.1f}")
 
-    # Suite F audits: brittle pre-final shear-band row prediction & ductile accumulated-strain row target
+    # Suite F audits: brittle pre-final row+column shear-band prediction & ductile accumulated-strain target
+    expected_rc_bands = {32: (11, 21), 48: (18, 14), 64: (12, 12), 96: (10, 6)}
     for L in [32, 48, 64, 96]:
         sf = ds_sum[f"kmcF_L{L}_s0.72_a0.45"]
         aud = summary["suite_f_audits"]["age_0p45_brittle"]["by_L"][str(L)]
         assert aud["med_S_final"] == sf["med_S_final"] and aud["count_S_final_eq_1"] == sf["count_S_final_eq_1"]
+        assert aud["n_row_bands"] == sf["n_row_bands"] and aud["n_col_bands"] == sf["n_col_bands"]
+        assert is_close(aud["hit0_rc_prev_finalav"], sf["hit0_rc_prev_finalav"])
+        assert is_close(aud["hit1_rc_prev_finalav"], sf["hit1_rc_prev_finalav"])
+        assert is_close(aud["rc_corr_prev_final"], sf["mean_rc_corr_prev_final"])
+        assert is_close(aud["final_av_max_frac_rc"], sf["mean_final_av_max_frac_rc_Sge16"])
+        assert is_close(aud["rand_hit0_rc"], 1.0 / (2.0 * L)) and is_close(aud["rand_hit1_rc"], 3.0 / (2.0 * L))
         record(
             f"fss_hit_enrichment_L{L}",
-            sf["count_S_final_eq_1"] == 0 and sf["med_S_final"] > 1000 and sf["hit0_prev_finalav"] > 10.0 * sf["rand_hit0"] and sf["mean_row_corr_prev_final"] > 0.2,
-            f"Sf={sf['med_S_final']:.0f} h0={sf['hit0_prev_finalav']:.3f} rand={sf['rand_hit0']:.4f}",
+            sf["count_S_final_eq_1"] == 0 and sf["med_S_final"] > 1000
+            and (sf["n_row_bands"], sf["n_col_bands"]) == expected_rc_bands[L]
+            and sf["hit0_rc_prev_finalav"] > 50.0 * sf["rand_hit0_rc"]
+            and sf["mean_rc_corr_prev_final"] > 0.80
+            and sf["hit0_prev_finalav"] > 10.0 * sf["rand_hit0"],
+            f"r/c={sf['n_row_bands']}/{sf['n_col_bands']} h0_rc={sf['hit0_rc_prev_finalav']:.3f} rand_rc={sf['rand_hit0_rc']:.4f} corr_rc={sf['mean_rc_corr_prev_final']:+.3f}",
         )
 
     for L in [32, 48, 64, 96]:
@@ -334,11 +402,16 @@ def main():
         aud = summary["suite_f_audits"]["age_0p0_ductile"]["by_L"][str(L)]
         assert aud["med_S_final"] == sf["med_S_final"] and aud["count_S_final_eq_1"] == sf["count_S_final_eq_1"]
         assert is_close(aud["hit0_creep_late"], sf["hit0_creep_late"]) and is_close(aud["row_corr_creep_late"], sf["mean_row_corr_creep_late"])
+        assert is_close(aud["hit0_rc_creep_late"], sf["hit0_rc_creep_late"]) and is_close(aud["rc_corr_creep_late"], sf["mean_rc_corr_creep_late"])
         assert is_close(aud["hit0_prev_finalav_withdrawn"], sf["hit0_prev_finalav"])
+        assert is_close(aud["hit0_rc_prev_finalav_withdrawn"], sf["hit0_rc_prev_finalav"])
+        assert is_close(aud["rand_hit0_rc"], 1.0 / (2.0 * L)) and is_close(aud["rand_hit1_rc"], 3.0 / (2.0 * L))
         record(
             f"fss_ductile_accum_strain_L{L}",
-            sf["med_S_final"] == 1.0 and sf["hit0_creep_late"] > 10.0 * sf["rand_hit0"] and sf["mean_row_corr_creep_late"] > 0.35,
-            f"Sf_med={sf['med_S_final']:.0f} eq1={sf['count_S_final_eq_1']}/{sf['n_rep']} rc={sf['mean_row_corr_creep_late']:+.3f} h0cl={sf['hit0_creep_late']:.3f}",
+            sf["med_S_final"] == 1.0 and sf["hit0_creep_late"] > 10.0 * sf["rand_hit0"]
+            and sf["hit0_rc_creep_late"] > 10.0 * sf["rand_hit0_rc"]
+            and sf["mean_row_corr_creep_late"] > 0.35 and sf["mean_rc_corr_creep_late"] > 0.45,
+            f"Sf_med={sf['med_S_final']:.0f} eq1={sf['count_S_final_eq_1']}/{sf['n_rep']} rc={sf['mean_rc_corr_creep_late']:+.3f} h0cl_rc={sf['hit0_rc_creep_late']:.3f}",
         )
 
     # 11. Cutoff sensitivity recomputation (eps_fail in {1, 2, 4, 8}, exact Suite B seeds)
