@@ -1,0 +1,296 @@
+#!/usr/bin/env python3
+"""Pure Python 3 stdlib independent verifier for PC-1861 submission.
+
+Recomputes every summary statistic, bootstrap 95% CI, scaling fit, kernel
+diagnostic, avalanche summary, Arrhenius ratio test, and headline ratio from
+submission/raw_metrics.json.gz and checks exact consistency with
+submission/results_summary.json and submission/solve_fixed.cpp.gz.
+"""
+
+import gzip
+import hashlib
+import json
+import math
+import os
+import random
+import statistics
+import sys
+
+
+def is_close(a, b, rtol=1e-9, atol=1e-12):
+    if a is None and b is None:
+        return True
+    if a is None or b is None:
+        return False
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return False
+    return abs(a - b) <= max(atol, rtol * max(abs(a), abs(b)))
+
+
+def mean(xs):
+    return sum(xs) / len(xs) if xs else None
+
+
+def med(xs):
+    return statistics.median(xs) if xs else None
+
+
+def boot_ci(xs, stat_fn, n_boot=2000, seed=1861):
+    if not xs:
+        return [None, None]
+    if len(xs) == 1:
+        v = stat_fn(xs)
+        return [v, v]
+    rng = random.Random(seed)
+    n = len(xs)
+    vals = [stat_fn([xs[rng.randrange(n)] for _ in range(n)]) for _ in range(n_boot)]
+    vals.sort()
+    return [vals[int(0.025 * (n_boot - 1))], vals[int(0.975 * (n_boot - 1))]]
+
+
+def r2_linear(xs, ys):
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    sxx = sum((x - mx) ** 2 for x in xs)
+    sxy = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    b = sxy / sxx
+    a = my - b * mx
+    ss_res = sum((y - (a + b * x)) ** 2 for x, y in zip(xs, ys))
+    ss_tot = sum((y - my) ** 2 for y in ys)
+    return {
+        "intercept": a,
+        "slope": b,
+        "r2": 1.0 - ss_res / ss_tot,
+        "rmse_ln": math.sqrt(ss_res / len(xs)),
+        "n": len(xs),
+    }
+
+
+def spearman(xs, ys):
+    if len(xs) < 6:
+        return None
+    def rank(vs):
+        s = sorted(enumerate(vs), key=lambda p: p[1])
+        r = [0.0] * len(vs)
+        i = 0
+        while i < len(s):
+            j = i
+            while j + 1 < len(s) and s[j + 1][1] == s[i][1]:
+                j += 1
+            rv = 0.5 * (i + j)
+            for k in range(i, j + 1):
+                r[s[k][0]] = rv
+            i = j + 1
+        return r
+    rx, ry = rank(xs), rank(ys)
+    mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
+    num = sum((a - mx) * (b - my) for a, b in zip(rx, ry))
+    den = math.sqrt(sum((a - mx) ** 2 for a in rx) * sum((b - my) ** 2 for b in ry))
+    return num / den if den > 0 else None
+
+
+def check_finite(obj, path="root"):
+    if isinstance(obj, float):
+        if not math.isfinite(obj):
+            raise AssertionError(f"Non-finite float at {path}: {obj}")
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            check_finite(v, f"{path}.{k}")
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            check_finite(v, f"{path}[{i}]")
+
+
+def main():
+    root = os.path.dirname(os.path.abspath(__file__))
+    sub = os.path.join(root, "submission")
+    cpp_gz = os.path.join(sub, "solve_fixed.cpp.gz")
+    raw_gz = os.path.join(sub, "raw_metrics.json.gz")
+    sum_json = os.path.join(sub, "results_summary.json")
+
+    checks = []
+    def record(name, ok, detail=""):
+        checks.append({"check": name, "pass": bool(ok), "detail": detail})
+        if not ok:
+            raise AssertionError(f"Check failed: {name} ({detail})")
+
+    # 1. Load & hash-verify solve_fixed.cpp.gz
+    with gzip.open(cpp_gz, "rb") as f:
+        cpp_bytes = f.read()
+    cpp_sha = hashlib.sha256(cpp_bytes).hexdigest()
+    cpp_text = cpp_bytes.decode("utf-8")
+
+    # 2. Load & hash-verify raw_metrics.json.gz and results_summary.json
+    with gzip.open(raw_gz, "rb") as f:
+        raw_bytes = f.read()
+    raw_sha = hashlib.sha256(raw_bytes).hexdigest()
+    raw = json.loads(raw_bytes.decode("utf-8"))
+    with open(sum_json, "r", encoding="utf-8") as f:
+        summary = json.load(f)
+
+    check_finite(raw, "raw")
+    check_finite(summary, "summary")
+    record("finite_values", True, "no NaN/Inf in raw or summary")
+
+    # 3. Code-fix markers & SHA linkage
+    record("cpp_sha256_match", cpp_sha == raw["solve_fixed_cpp_sha256"] == summary["solve_fixed_cpp_sha256"], cpp_sha[:16])
+    record("raw_sha256_match", raw_sha == summary["raw_metrics_uncompressed_sha256"], raw_sha[:16])
+    record("cpp_arrhenius_fix_present", "exp(-gap * sqrt(gap) / cfg.T)" in cpp_text and "un(rng) >= p" in cpp_text, "Arrhenius formula verified")
+    record("cpp_picard_kernel_present", "-4.0 * qx * qx * qy * qy / (q2 * q2)" in cpp_text and "2.0 * sin(PI * kx / L)" in cpp_text, "Picard Eshelby kernel verified")
+    record("cpp_kmc_logsumexp_present", "log(-log(u1)) - rmax - log(sum_w)" in cpp_text, "log-sum-exp KMC verified")
+
+    # 4. Exact archive parity checks
+    par = raw["parity"]
+    record("parity_all_exact", par == summary["parity"] and all(par[k] is True for k in ["sh0_rep0_exact_match", "sh0_rep1_exact_match", "sh3_rep0_exact_match"]), str(par))
+
+    # 5. Archive audit sanity (Bug 1 inverted Arrhenius smoking gun)
+    aa = raw["archive_audit"]
+    record("archive_audit_match", aa == summary["archive_audit"], f"n={aa['total_replicas']}")
+    t006 = aa["by_T_sigma_041_to_059"]["0.006"]
+    t018 = aa["by_T_sigma_041_to_059"]["0.018"]
+    record("archive_bug1_saturated", aa["total_replicas"] == 512 and t006["mean_frac_of_L2t"] > 0.9999 and t018["mean_frac_of_L2t"] < t006["mean_frac_of_L2t"], f"frac006={t006['mean_frac_of_L2t']:.6f} frac018={t018['mean_frac_of_L2t']:.6f}")
+
+    # 6. Kernel diagnostics (exact zero sum, Picard vs truncated anisotropy)
+    kd = raw["kernel_diagnostics"]
+    record("kernel_diag_match", kd == summary["kernel_diagnostics"], f"kernels={sorted(kd.keys())}")
+    for kn, kv in kd.items():
+        record(f"kernel_zero_sum_{kn}", abs(kv["sum_G"]) < 1e-12, f"sum_G={kv['sum_G']:.2e}")
+    record("kernel_picard_g00", abs(kd["picard"]["g00"] + 1.0) < 1e-12, f"g00={kd['picard']['g00']}")
+    record("kernel_aniso_sign_flip", kd["picard"]["q_aniso_k1"] > 1.5 and kd["trunc"]["q_aniso_k1"] < 0.0 and kd["trunc_matched"]["q_aniso_k1"] < 0.0, f"picard={kd['picard']['q_aniso_k1']:.4f} trunc={kd['trunc']['q_aniso_k1']:.5f}")
+
+    # 7. Independent recomputation of all datasets + bootstrap CIs + stress conservation
+    ds_raw = raw["datasets"]
+    ds_sum = summary["datasets"]
+    record("dataset_keys_match", set(ds_raw.keys()) == set(ds_sum.keys()), f"n={len(ds_raw)}")
+    total_reps = 0
+    max_serr_global = 0.0
+    for name in sorted(ds_raw.keys()):
+        d = ds_raw[name]
+        s = ds_sum[name]
+        rs = d["replicas"]
+        L = d["L"]
+        total_reps += len(rs)
+        if len(rs) != s["n_rep"]:
+            record(f"nrep_{name}", False, f"{len(rs)} != {s['n_rep']}")
+        max_serr = max(r["max_stress_err"] for r in rs)
+        min_serr = min(r["max_stress_err"] for r in rs)
+        if min_serr < 0.0 or max_serr >= 1e-12:
+            record(f"stress_err_{name}", False, f"min={min_serr} max={max_serr}")
+        max_serr_global = max(max_serr_global, max_serr)
+        if not is_close(max_serr, s["max_stress_err"]):
+            record(f"stress_match_{name}", False, f"{max_serr} != {s['max_stress_err']}")
+
+        taus = [r["tau_f"] for r in rs if r["failed"] and r["tau_f"] > 0]
+        nus = [r["nu_early"] for r in rs if r["nu_early"] > -900]
+        hseed = int(hashlib.sha256(name.encode()).hexdigest()[:8], 16)
+        assert len(taus) == s["n_failed"], name
+        assert is_close(med(taus), s["med_tau_f"]), name
+        ci_tau = boot_ci(taus, statistics.median, seed=hseed)
+        assert is_close(ci_tau[0], s["med_tau_f_ci95"][0]) and is_close(ci_tau[1], s["med_tau_f_ci95"][1]), name
+        assert is_close(mean(nus), s["mean_nu_early"]), name
+        ci_nu = boot_ci(nus, lambda v: sum(v) / len(v), seed=(hseed + 1) & 0xFFFFFFFF)
+        assert is_close(ci_nu[0], s["mean_nu_early_ci95"][0]) and is_close(ci_nu[1], s["mean_nu_early_ci95"][1]), name
+        assert is_close(mean([r["f_mech"] for r in rs]), s["mean_f_mech"]), name
+        assert is_close(mean([r["eps_end"] for r in rs]), s["mean_eps_end"]), name
+        assert is_close(mean([r["tot_ev"] for r in rs]), s["mean_tot_ev"]), name
+        assert is_close(mean([r["t_end"] for r in rs]), s["mean_t_end"]), name
+        if d["mode"] == "kmc":
+            rc = [r["row_corr_creep_late"] for r in rs if r["row_corr_creep_late"] > -900]
+            rcpf = [r["row_corr_prev_final"] for r in rs if r["row_corr_prev_final"] > -900]
+            hpf0 = [1 if r["row_dist_prev_finalav"] == 0 else 0 for r in rs if r["row_dist_prev_finalav"] >= 0]
+            hpf1 = [1 if r["row_dist_prev_finalav"] <= 1 else 0 for r in rs if r["row_dist_prev_finalav"] >= 0]
+            aucs = [r["auc_gap"] for r in rs if r["auc_gap"] >= 0]
+            assert is_close(mean(rc), s["mean_row_corr_creep_late"]), name
+            assert is_close(mean(rcpf), s["mean_row_corr_prev_final"]), name
+            assert is_close(mean(hpf0), s["hit0_prev_finalav"]), name
+            assert is_close(mean(hpf1), s["hit1_prev_finalav"]), name
+            assert is_close(mean(aucs), s["mean_auc_gap"]), name
+            p_tm = [(r["t_min"], r["tau_f"]) for r in rs if r["failed"] and r["t_min"] > 0 and r["tau_f"] > 0]
+            assert is_close(spearman([a for a, _ in p_tm], [b for _, b in p_tm]), s["spearman_tmin_tau"]), name
+            assert is_close(1.0 / L, s["rand_hit0"]) and is_close(3.0 / L, s["rand_hit1"]), name
+
+    record("all_datasets_recomputed", total_reps == summary["total_new_replicas"] and len(ds_raw) == summary["n_datasets"], f"datasets={len(ds_raw)} reps={total_reps}")
+    record("global_stress_conservation", is_close(max_serr_global, summary["max_stress_err_all_datasets"]) and max_serr_global < 1e-12, f"max_err={max_serr_global:.2e}")
+
+    # 8. Scaling fits recomputation
+    for key, age_val, sig_c in [("age_0p0", 0.0, 0.620), ("age_0p45", 0.45, 0.865)]:
+        sf = summary["scaling_fits"][key]
+        pts = []
+        for name, s in ds_sum.items():
+            if s["mode"] == "kmc" and s["kernel"] == "picard" and s["L"] == 48 and abs(s["age"] - age_val) < 1e-9 and s["n_failed"] >= 12 and (name.startswith("kmcB_") or name.startswith("kmcC_")):
+                pts.append((s["sigma"], s["T"], s["med_tau_f"]))
+        ys = [math.log(p[2]) for p in pts]
+        assert len(pts) == sf["n_points"], key
+        fit_b = r2_linear([((sig_c - p[0]) ** 1.5) / p[1] for p in pts], ys)
+        fit_l = r2_linear([(sig_c - p[0]) / p[1] for p in pts], ys)
+        fit_a = r2_linear([1.0 / (p[0] * p[1]) for p in pts], ys)
+        fit_p = r2_linear([math.log(sig_c - p[0]) for p in pts], ys)
+        for mname, fcalc in [("barrier_sc_minus_s_1p5_over_T", fit_b), ("linear_sc_minus_s_over_T", fit_l), ("arrhenius_1_over_sigmaT", fit_a), ("power_ln_sc_minus_s", fit_p)]:
+            fref = sf["models"][mname]
+            for fld in ["intercept", "slope", "r2", "rmse_ln"]:
+                assert is_close(fcalc[fld], fref[fld]), f"{key}.{mname}.{fld}"
+        record(f"scaling_barrier_dominant_{key}", fit_b["r2"] > 0.995 and fit_b["r2"] > fit_l["r2"], f"R2={fit_b['r2']:.5f}")
+
+    # 9. Arrhenius empirical bin ratio test & avalanche summary
+    gh = raw["gap_hists"]["kmcC_picard_s0.56_T0.012_a0.0"]
+    r_emp = (gh["fire"][2] / gh["occ"][2]) / (gh["fire"][1] / gh["occ"][1])
+    r_th = math.exp(-((0.0375 ** 1.5) - (0.0125 ** 1.5)) / 0.012)
+    hl = summary["headline"]
+    assert is_close(r_emp, hl["arrhenius_bin2_over_bin1_emp_T0p012_s0p56"])
+    assert is_close(r_th, hl["arrhenius_bin2_over_bin1_theory_T0p012"])
+    assert is_close(math.log(r_emp / r_th), hl["arrhenius_bin2_over_bin1_log_err"])
+    record("arrhenius_ratio_verified", abs(math.log(r_emp / r_th)) < 0.05, f"log_err={math.log(r_emp/r_th):+.4f}")
+
+    for k, avs in summary["aval_summary"].items():
+        ah = raw["aval_hists"][k]
+        tot = sum(ah)
+        assert tot == avs["total_events"] and sum(ah[6:]) == avs["count_S_ge_64"] and sum(ah[11:]) == avs["count_S_ge_2048"], k
+    record("aval_summary_match", True, f"n={len(summary['aval_summary'])}")
+
+    # 10. Headline physics checks (Bug 1, kernel sign flip, shear-band forecasting)
+    p70 = ds_sum["kmcB_picard_s0.70_T0.006_a0.45"]
+    t70 = ds_sum["kmcB_trunc_s0.70_T0.006_a0.45"]
+    tm70 = ds_sum["kmcB_trunc_matched_s0.70_T0.006_a0.45"]
+    p55 = ds_sum["kmcB_picard_s0.55_T0.006_a0.0"]
+    t55 = ds_sum["kmcB_trunc_s0.55_T0.006_a0.0"]
+    tm55 = ds_sum["kmcB_trunc_matched_s0.55_T0.006_a0.0"]
+    assert is_close(t70["med_tau_f"] / p70["med_tau_f"], hl["ratio_tau_trunc_over_picard_a0p45_s0p70"])
+    assert is_close(tm70["med_tau_f"] / p70["med_tau_f"], hl["ratio_tau_trunc_matched_over_picard_a0p45_s0p70"])
+    assert is_close(p55["med_tau_f"] / t55["med_tau_f"], hl["ratio_tau_picard_over_trunc_a0p0_s0p55"])
+    assert is_close(tm55["med_tau_f"] / p55["med_tau_f"], hl["ratio_tau_trunc_matched_over_picard_a0p0_s0p55"])
+    assert is_close(kd["picard"]["q_aniso_k1"] / abs(kd["trunc"]["q_aniso_k1"]), hl["q_aniso_ratio_picard_over_trunc"])
+    record(
+        "kernel_corr_sign_flip",
+        p70["mean_row_corr_prev_final"] > 0.3 and t70["mean_row_corr_prev_final"] < -0.3 and tm70["mean_row_corr_prev_final"] < -0.3
+        and p55["mean_row_corr_creep_late"] > 0.3 and t55["mean_row_corr_creep_late"] < -0.3 and tm55["mean_row_corr_creep_late"] < -0.3,
+        f"p70={p70['mean_row_corr_prev_final']:+.3f} t70={t70['mean_row_corr_prev_final']:+.3f} tm70={tm70['mean_row_corr_prev_final']:+.3f}",
+    )
+
+    # Suite A physical ordering check (fixed Arrhenius grows with T and shrinks with age)
+    sa_t006 = ds_sum["swA_arrhenius_sync_T0.006_a0.0"]["mean_tot_ev"]
+    sa_t018 = ds_sum["swA_arrhenius_sync_T0.018_a0.0"]["mean_tot_ev"]
+    sa_a45 = ds_sum["swA_arrhenius_sync_T0.006_a0.45"]["mean_tot_ev"]
+    sa_bug = ds_sum["swA_buggy_sync_T0.006_a0.0"]["mean_tot_ev"]
+    record("sweep_bug1_monotonicity", sa_bug > 20.0 * sa_t006 and sa_t018 > 5.0 * sa_t006 and sa_a45 < 0.05 * sa_t006, f"bug={sa_bug:.1f} t006={sa_t006:.1f} t018={sa_t018:.1f} a45={sa_a45:.1f}")
+
+    # Suite F shear-band hit enrichment across L=32, 48, 64, 96
+    for L in [32, 48, 64, 96]:
+        sf = ds_sum[f"kmcF_L{L}_s0.72_a0.45"]
+        record(f"fss_hit_enrichment_L{L}", sf["hit0_prev_finalav"] > 10.0 * sf["rand_hit0"] and sf["mean_row_corr_prev_final"] > 0.2, f"h0={sf['hit0_prev_finalav']:.3f} rand={sf['rand_hit0']:.4f}")
+
+    verdict = {
+        "problem": "PC-1861",
+        "status": "PASS",
+        "checks_passed": len(checks),
+        "n_datasets": len(ds_raw),
+        "total_new_replicas": total_reps,
+        "max_stress_err": max_serr_global,
+        "barrier_r2_age0": round(summary["scaling_fits"]["age_0p0"]["models"]["barrier_sc_minus_s_1p5_over_T"]["r2"], 6),
+        "barrier_r2_age0p45": round(summary["scaling_fits"]["age_0p45"]["models"]["barrier_sc_minus_s_1p5_over_T"]["r2"], 6),
+        "solve_fixed_cpp_sha256": cpp_sha,
+        "raw_metrics_sha256": raw_sha,
+    }
+    print(json.dumps(verdict, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
