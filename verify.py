@@ -100,6 +100,71 @@ def check_finite(obj, path="root"):
             check_finite(v, f"{path}[{i}]")
 
 
+def recompute_ds_check(name, d, s):
+    rs = d["replicas"]
+    L = d["L"]
+    if len(rs) != s["n_rep"]:
+        return False, f"{name}: n_rep {len(rs)} != {s['n_rep']}", 0.0
+    max_serr = max(r["max_stress_err"] for r in rs)
+    min_serr = min(r["max_stress_err"] for r in rs)
+    if min_serr < 0.0 or max_serr >= 1e-12:
+        return False, f"{name}: stress_err min={min_serr} max={max_serr}", max_serr
+    if not is_close(max_serr, s["max_stress_err"]):
+        return False, f"{name}: max_stress_err mismatch", max_serr
+
+    taus = [r["tau_f"] for r in rs if r["failed"] and r["tau_f"] > 0]
+    nus = [r["nu_early"] for r in rs if r["nu_early"] > -900]
+    hseed = int(hashlib.sha256(name.encode()).hexdigest()[:8], 16)
+    assert len(taus) == s["n_failed"], name
+    assert is_close(med(taus), s["med_tau_f"]), name
+    ci_tau = boot_ci(taus, statistics.median, seed=hseed)
+    assert is_close(ci_tau[0], s["med_tau_f_ci95"][0]) and is_close(ci_tau[1], s["med_tau_f_ci95"][1]), name
+    assert is_close(mean(nus), s["mean_nu_early"]), name
+    ci_nu = boot_ci(nus, lambda v: sum(v) / len(v), seed=(hseed + 1) & 0xFFFFFFFF)
+    assert is_close(ci_nu[0], s["mean_nu_early_ci95"][0]) and is_close(ci_nu[1], s["mean_nu_early_ci95"][1]), name
+    assert is_close(mean([r["f_mech"] for r in rs]), s["mean_f_mech"]), name
+    assert is_close(mean([r["eps_end"] for r in rs]), s["mean_eps_end"]), name
+    assert is_close(mean([r["tot_ev"] for r in rs]), s["mean_tot_ev"]), name
+    assert is_close(mean([r["t_end"] for r in rs]), s["mean_t_end"]), name
+    if d["mode"] == "kmc":
+        sfs = [r["S_final"] for r in rs if r["failed"]]
+        assert is_close(med(sfs), s["med_S_final"]), name
+        assert sum(1 for x in sfs if x == 1) == s["count_S_final_eq_1"], name
+        assert is_close(med([r["t_at_10"] for r in rs if r["failed"] and r["t_at_10"] > 0]), s["med_t_at_10"]), name
+        assert is_close(med([r["t_at_25"] for r in rs if r["failed"] and r["t_at_25"] > 0]), s["med_t_at_25"]), name
+        assert is_close(med([r["tau_05"] for r in rs if r["failed"] and r["tau_05"] > 0]), s["med_tau_05"]), name
+        assert is_close(med([r["t_min"] for r in rs if r["failed"] and r["t_min"] > 0]), s["med_t_min"]), name
+        rc = [r["row_corr_creep_late"] for r in rs if r["row_corr_creep_late"] > -900]
+        rcpf = [r["row_corr_prev_final"] for r in rs if r["row_corr_prev_final"] > -900]
+        hcr0 = [1 if r["row_dist_creep_late"] == 0 else 0 for r in rs if r["row_dist_creep_late"] >= 0]
+        hcr1 = [1 if r["row_dist_creep_late"] <= 1 else 0 for r in rs if r["row_dist_creep_late"] >= 0]
+        h10_0 = [1 if r["row_dist_10_late"] == 0 else 0 for r in rs if r["row_dist_10_late"] >= 0]
+        h10_1 = [1 if r["row_dist_10_late"] <= 1 else 0 for r in rs if r["row_dist_10_late"] >= 0]
+        hpf0 = [1 if r["row_dist_prev_finalav"] == 0 else 0 for r in rs if r["row_dist_prev_finalav"] >= 0]
+        hpf1 = [1 if r["row_dist_prev_finalav"] <= 1 else 0 for r in rs if r["row_dist_prev_finalav"] >= 0]
+        aucs = [r["auc_gap"] for r in rs if r["auc_gap"] >= 0]
+        assert is_close(mean(rc), s["mean_row_corr_creep_late"]), name
+        ci_rc = boot_ci(rc, lambda v: sum(v) / len(v), seed=(hseed + 2) & 0xFFFFFFFF)
+        assert is_close(ci_rc[0], s["mean_row_corr_creep_late_ci95"][0]) and is_close(ci_rc[1], s["mean_row_corr_creep_late_ci95"][1]), name
+        assert is_close(mean(rcpf), s["mean_row_corr_prev_final"]), name
+        assert is_close(mean(hcr0), s["hit0_creep_late"]), name
+        ci_hcr0 = boot_ci(hcr0, lambda v: sum(v) / len(v), seed=(hseed + 6) & 0xFFFFFFFF)
+        assert is_close(ci_hcr0[0], s["hit0_creep_late_ci95"][0]) and is_close(ci_hcr0[1], s["hit0_creep_late_ci95"][1]), name
+        assert is_close(mean(hcr1), s["hit1_creep_late"]), name
+        ci_hcr1 = boot_ci(hcr1, lambda v: sum(v) / len(v), seed=(hseed + 7) & 0xFFFFFFFF)
+        assert is_close(ci_hcr1[0], s["hit1_creep_late_ci95"][0]) and is_close(ci_hcr1[1], s["hit1_creep_late_ci95"][1]), name
+        assert len(hcr0) == s["n_creep_late"], name
+        assert is_close(mean(h10_0), s["hit0_10_late"]), name
+        assert is_close(mean(h10_1), s["hit1_10_late"]), name
+        assert is_close(mean(hpf0), s["hit0_prev_finalav"]), name
+        assert is_close(mean(hpf1), s["hit1_prev_finalav"]), name
+        assert is_close(mean(aucs), s["mean_auc_gap"]), name
+        p_tm = [(r["t_min"], r["tau_f"]) for r in rs if r["failed"] and r["t_min"] > 0 and r["tau_f"] > 0]
+        assert is_close(spearman([a for a, _ in p_tm], [b for _, b in p_tm]), s["spearman_tmin_tau"]), name
+        assert is_close(1.0 / L, s["rand_hit0"]) and is_close(3.0 / L, s["rand_hit1"]), name
+    return True, "ok", max_serr
+
+
 def main():
     root = os.path.dirname(os.path.abspath(__file__))
     sub = os.path.join(root, "submission")
@@ -166,52 +231,16 @@ def main():
     for name in sorted(ds_raw.keys()):
         d = ds_raw[name]
         s = ds_sum[name]
-        rs = d["replicas"]
-        L = d["L"]
-        total_reps += len(rs)
-        if len(rs) != s["n_rep"]:
-            record(f"nrep_{name}", False, f"{len(rs)} != {s['n_rep']}")
-        max_serr = max(r["max_stress_err"] for r in rs)
-        min_serr = min(r["max_stress_err"] for r in rs)
-        if min_serr < 0.0 or max_serr >= 1e-12:
-            record(f"stress_err_{name}", False, f"min={min_serr} max={max_serr}")
+        total_reps += len(d["replicas"])
+        ok, msg, max_serr = recompute_ds_check(name, d, s)
+        if not ok:
+            record(f"ds_{name}", False, msg)
         max_serr_global = max(max_serr_global, max_serr)
-        if not is_close(max_serr, s["max_stress_err"]):
-            record(f"stress_match_{name}", False, f"{max_serr} != {s['max_stress_err']}")
-
-        taus = [r["tau_f"] for r in rs if r["failed"] and r["tau_f"] > 0]
-        nus = [r["nu_early"] for r in rs if r["nu_early"] > -900]
-        hseed = int(hashlib.sha256(name.encode()).hexdigest()[:8], 16)
-        assert len(taus) == s["n_failed"], name
-        assert is_close(med(taus), s["med_tau_f"]), name
-        ci_tau = boot_ci(taus, statistics.median, seed=hseed)
-        assert is_close(ci_tau[0], s["med_tau_f_ci95"][0]) and is_close(ci_tau[1], s["med_tau_f_ci95"][1]), name
-        assert is_close(mean(nus), s["mean_nu_early"]), name
-        ci_nu = boot_ci(nus, lambda v: sum(v) / len(v), seed=(hseed + 1) & 0xFFFFFFFF)
-        assert is_close(ci_nu[0], s["mean_nu_early_ci95"][0]) and is_close(ci_nu[1], s["mean_nu_early_ci95"][1]), name
-        assert is_close(mean([r["f_mech"] for r in rs]), s["mean_f_mech"]), name
-        assert is_close(mean([r["eps_end"] for r in rs]), s["mean_eps_end"]), name
-        assert is_close(mean([r["tot_ev"] for r in rs]), s["mean_tot_ev"]), name
-        assert is_close(mean([r["t_end"] for r in rs]), s["mean_t_end"]), name
-        if d["mode"] == "kmc":
-            rc = [r["row_corr_creep_late"] for r in rs if r["row_corr_creep_late"] > -900]
-            rcpf = [r["row_corr_prev_final"] for r in rs if r["row_corr_prev_final"] > -900]
-            hpf0 = [1 if r["row_dist_prev_finalav"] == 0 else 0 for r in rs if r["row_dist_prev_finalav"] >= 0]
-            hpf1 = [1 if r["row_dist_prev_finalav"] <= 1 else 0 for r in rs if r["row_dist_prev_finalav"] >= 0]
-            aucs = [r["auc_gap"] for r in rs if r["auc_gap"] >= 0]
-            assert is_close(mean(rc), s["mean_row_corr_creep_late"]), name
-            assert is_close(mean(rcpf), s["mean_row_corr_prev_final"]), name
-            assert is_close(mean(hpf0), s["hit0_prev_finalav"]), name
-            assert is_close(mean(hpf1), s["hit1_prev_finalav"]), name
-            assert is_close(mean(aucs), s["mean_auc_gap"]), name
-            p_tm = [(r["t_min"], r["tau_f"]) for r in rs if r["failed"] and r["t_min"] > 0 and r["tau_f"] > 0]
-            assert is_close(spearman([a for a, _ in p_tm], [b for _, b in p_tm]), s["spearman_tmin_tau"]), name
-            assert is_close(1.0 / L, s["rand_hit0"]) and is_close(3.0 / L, s["rand_hit1"]), name
 
     record("all_datasets_recomputed", total_reps == summary["total_new_replicas"] and len(ds_raw) == summary["n_datasets"], f"datasets={len(ds_raw)} reps={total_reps}")
     record("global_stress_conservation", is_close(max_serr_global, summary["max_stress_err_all_datasets"]) and max_serr_global < 1e-12, f"max_err={max_serr_global:.2e}")
 
-    # 8. Scaling fits recomputation
+    # 8. Scaling fits recomputation (including iso-strain slope dependence at age=0)
     for key, age_val, sig_c in [("age_0p0", 0.0, 0.620), ("age_0p45", 0.45, 0.865)]:
         sf = summary["scaling_fits"][key]
         pts = []
@@ -219,7 +248,10 @@ def main():
             if s["mode"] == "kmc" and s["kernel"] == "picard" and s["L"] == 48 and abs(s["age"] - age_val) < 1e-9 and s["n_failed"] >= 12 and (name.startswith("kmcB_") or name.startswith("kmcC_")):
                 pts.append((s["sigma"], s["T"], s["med_tau_f"]))
         ys = [math.log(p[2]) for p in pts]
+        taus = [p[2] for p in pts]
         assert len(pts) == sf["n_points"], key
+        assert is_close(min(taus), sf["min_time"]) and is_close(max(taus), sf["max_time"]), key
+        assert is_close(math.log10(max(taus) / min(taus)), sf["decades"]), key
         fit_b = r2_linear([((sig_c - p[0]) ** 1.5) / p[1] for p in pts], ys)
         fit_l = r2_linear([(sig_c - p[0]) / p[1] for p in pts], ys)
         fit_a = r2_linear([1.0 / (p[0] * p[1]) for p in pts], ys)
@@ -228,7 +260,21 @@ def main():
             fref = sf["models"][mname]
             for fld in ["intercept", "slope", "r2", "rmse_ln"]:
                 assert is_close(fcalc[fld], fref[fld]), f"{key}.{mname}.{fld}"
-        record(f"scaling_barrier_dominant_{key}", fit_b["r2"] > 0.995 and fit_b["r2"] > fit_l["r2"], f"R2={fit_b['r2']:.5f}")
+        record(f"scaling_barrier_dominant_{key}", fit_b["r2"] > 0.995 and fit_b["r2"] > fit_l["r2"], f"R2={fit_b['r2']:.5f} dec={sf['decades']:.2f}")
+
+    iso_slopes = []
+    for fld in ["med_t_at_10", "med_t_at_25", "med_tau_05", "med_tau_f"]:
+        pts = [
+            (s["sigma"], s["T"], s[fld])
+            for name, s in ds_sum.items()
+            if s["mode"] == "kmc" and s["kernel"] == "picard" and s["L"] == 48 and abs(s["age"]) < 1e-9 and s["n_failed"] >= 12 and (name.startswith("kmcB_") or name.startswith("kmcC_")) and s[fld] and s[fld] > 0
+        ]
+        fc = r2_linear([((0.620 - p[0]) ** 1.5) / p[1] for p in pts], [math.log(p[2]) for p in pts])
+        fr = summary["scaling_fits"]["age_0p0"]["iso_strain_fits"][fld]
+        for kfld in ["intercept", "slope", "r2", "rmse_ln"]:
+            assert is_close(fc[kfld], fr[kfld]), f"iso.{fld}.{kfld}"
+        iso_slopes.append(fc["slope"])
+    record("age0_iso_strain_slope_monotonic", iso_slopes[0] < iso_slopes[1] < iso_slopes[2] < iso_slopes[3], f"slopes={[round(v, 3) for v in iso_slopes]}")
 
     # 9. Arrhenius empirical bin ratio test & avalanche summary
     gh = raw["gap_hists"]["kmcC_picard_s0.56_T0.012_a0.0"]
@@ -255,8 +301,8 @@ def main():
     tm55 = ds_sum["kmcB_trunc_matched_s0.55_T0.006_a0.0"]
     assert is_close(t70["med_tau_f"] / p70["med_tau_f"], hl["ratio_tau_trunc_over_picard_a0p45_s0p70"])
     assert is_close(tm70["med_tau_f"] / p70["med_tau_f"], hl["ratio_tau_trunc_matched_over_picard_a0p45_s0p70"])
-    assert is_close(p55["med_tau_f"] / t55["med_tau_f"], hl["ratio_tau_picard_over_trunc_a0p0_s0p55"])
-    assert is_close(tm55["med_tau_f"] / p55["med_tau_f"], hl["ratio_tau_trunc_matched_over_picard_a0p0_s0p55"])
+    assert is_close(p55["med_tau_f"] / t55["med_tau_f"], hl["ratio_t_eps2_picard_over_trunc_a0p0_s0p55"])
+    assert is_close(tm55["med_tau_f"] / p55["med_tau_f"], hl["ratio_t_eps2_trunc_matched_over_picard_a0p0_s0p55"])
     assert is_close(kd["picard"]["q_aniso_k1"] / abs(kd["trunc"]["q_aniso_k1"]), hl["q_aniso_ratio_picard_over_trunc"])
     record(
         "kernel_corr_sign_flip",
@@ -272,10 +318,88 @@ def main():
     sa_bug = ds_sum["swA_buggy_sync_T0.006_a0.0"]["mean_tot_ev"]
     record("sweep_bug1_monotonicity", sa_bug > 20.0 * sa_t006 and sa_t018 > 5.0 * sa_t006 and sa_a45 < 0.05 * sa_t006, f"bug={sa_bug:.1f} t006={sa_t006:.1f} t018={sa_t018:.1f} a45={sa_a45:.1f}")
 
-    # Suite F shear-band hit enrichment across L=32, 48, 64, 96
+    # Suite F audits: brittle pre-final shear-band row prediction & ductile accumulated-strain row target
     for L in [32, 48, 64, 96]:
         sf = ds_sum[f"kmcF_L{L}_s0.72_a0.45"]
-        record(f"fss_hit_enrichment_L{L}", sf["hit0_prev_finalav"] > 10.0 * sf["rand_hit0"] and sf["mean_row_corr_prev_final"] > 0.2, f"h0={sf['hit0_prev_finalav']:.3f} rand={sf['rand_hit0']:.4f}")
+        aud = summary["suite_f_audits"]["age_0p45_brittle"]["by_L"][str(L)]
+        assert aud["med_S_final"] == sf["med_S_final"] and aud["count_S_final_eq_1"] == sf["count_S_final_eq_1"]
+        record(
+            f"fss_hit_enrichment_L{L}",
+            sf["count_S_final_eq_1"] == 0 and sf["med_S_final"] > 1000 and sf["hit0_prev_finalav"] > 10.0 * sf["rand_hit0"] and sf["mean_row_corr_prev_final"] > 0.2,
+            f"Sf={sf['med_S_final']:.0f} h0={sf['hit0_prev_finalav']:.3f} rand={sf['rand_hit0']:.4f}",
+        )
+
+    for L in [32, 48, 64, 96]:
+        sf = ds_sum[f"kmcF_L{L}_s0.55_a0.0"]
+        aud = summary["suite_f_audits"]["age_0p0_ductile"]["by_L"][str(L)]
+        assert aud["med_S_final"] == sf["med_S_final"] and aud["count_S_final_eq_1"] == sf["count_S_final_eq_1"]
+        assert is_close(aud["hit0_creep_late"], sf["hit0_creep_late"]) and is_close(aud["row_corr_creep_late"], sf["mean_row_corr_creep_late"])
+        assert is_close(aud["hit0_prev_finalav_withdrawn"], sf["hit0_prev_finalav"])
+        record(
+            f"fss_ductile_accum_strain_L{L}",
+            sf["med_S_final"] == 1.0 and sf["hit0_creep_late"] > 10.0 * sf["rand_hit0"] and sf["mean_row_corr_creep_late"] > 0.35,
+            f"Sf_med={sf['med_S_final']:.0f} eq1={sf['count_S_final_eq_1']}/{sf['n_rep']} rc={sf['mean_row_corr_creep_late']:+.3f} h0cl={sf['hit0_creep_late']:.3f}",
+        )
+
+    # 11. Cutoff sensitivity recomputation (eps_fail in {1, 2, 4, 8}, exact Suite B seeds)
+    cs_raw = raw["cutoff_sensitivity"]
+    cs_sum = summary["cutoff_sensitivity"]["datasets"]
+    record("cutoff_keys_match", set(cs_raw.keys()) == set(cs_sum.keys()) and len(cs_raw) == 24, f"n={len(cs_raw)}")
+    cut_reps = 0
+    max_cut_serr = 0.0
+    for cname in sorted(cs_raw.keys()):
+        cut_reps += len(cs_raw[cname]["replicas"])
+        ok, msg, serr = recompute_ds_check(cname, cs_raw[cname], cs_sum[cname])
+        if not ok:
+            record(f"cut_{cname}", False, msg)
+        max_cut_serr = max(max_cut_serr, serr)
+    record("cutoff_all_recomputed", cut_reps == summary["total_cutoff_replicas"] and is_close(max_cut_serr, summary["max_stress_err_cutoff_datasets"]) and max_cut_serr < 1e-12, f"reps={cut_reps} max_err={max_cut_serr:.2e}")
+
+    # Exact match between ef=2.0 cutoff run and original Suite B production datasets
+    for age_s, sig_s in [("0.0", "0.55"), ("0.45", "0.70")]:
+        for kern in ["picard", "trunc", "trunc_matched"]:
+            c2 = cs_sum[f"cut_{kern}_s{sig_s}_a{age_s}_ef2.0"]
+            bref = ds_sum[f"kmcB_{kern}_s{sig_s}_T0.006_a{age_s}"]
+            assert is_close(c2["med_tau_f"], bref["med_tau_f"]) and is_close(c2["mean_nu_early"], bref["mean_nu_early"]), (kern, age_s)
+    record("cutoff_ef2_matches_suiteB", True, "6/6 exact matches")
+
+    # Aged brittle (age=0.45, s=0.70) invariance across all 3 kernels & 4 cutoffs (within 1e-6 rel for post-runaway step rounding)
+    for kern in ["picard", "trunc", "trunc_matched"]:
+        t0 = cs_sum[f"cut_{kern}_s0.70_a0.45_ef1.0"]
+        for ef_s in ["2.0", "4.0", "8.0"]:
+            tk = cs_sum[f"cut_{kern}_s0.70_a0.45_ef{ef_s}"]
+            assert is_close(tk["med_tau_f"], t0["med_tau_f"], rtol=1e-6) and is_close(tk["mean_nu_early"], t0["mean_nu_early"], rtol=1e-6) and is_close(tk["med_t_min"], t0["med_t_min"], rtol=1e-6), (kern, ef_s)
+    record("cutoff_aged_invariance", True, "picard/trunc/trunc_matched invariant across ef=1,2,4,8 (rtol<=1e-6)")
+
+    # Unaged (age=0.0, s=0.55) cutoff dependence for picard & trunc_matched, invariant t_min/nu for trunc
+    for kern in ["picard", "trunc_matched"]:
+        c1 = cs_sum[f"cut_{kern}_s0.55_a0.0_ef1.0"]
+        c2 = cs_sum[f"cut_{kern}_s0.55_a0.0_ef2.0"]
+        c8 = cs_sum[f"cut_{kern}_s0.55_a0.0_ef8.0"]
+        assert c8["med_tau_f"] / c1["med_tau_f"] > 10.0 and c8["mean_nu_early"] < c2["mean_nu_early"] - 0.1, kern
+        for ef_s in ["1.0", "2.0", "4.0", "8.0"]:
+            assert cs_sum[f"cut_{kern}_s0.55_a0.0_ef{ef_s}"]["med_S_final"] == 1.0, (kern, ef_s)
+    tr1 = cs_sum["cut_trunc_s0.55_a0.0_ef1.0"]
+    for ef_s in ["2.0", "4.0", "8.0"]:
+        trk = cs_sum[f"cut_trunc_s0.55_a0.0_ef{ef_s}"]
+        assert is_close(trk["med_t_min"], tr1["med_t_min"], rtol=1e-6) and is_close(trk["mean_nu_early"], tr1["mean_nu_early"], rtol=1e-6), ef_s
+    record("cutoff_unaged_dependence", True, "picard/trunc_matched move with ef; trunc t_min/nu invariant")
+
+    crat = summary["cutoff_sensitivity"]["ratios_by_eps_fail"]
+    a0_ratios = []
+    for ef_s in ["1.0", "2.0", "4.0", "8.0"]:
+        p55c = cs_sum[f"cut_picard_s0.55_a0.0_ef{ef_s}"]["med_tau_f"]
+        t55c = cs_sum[f"cut_trunc_s0.55_a0.0_ef{ef_s}"]["med_tau_f"]
+        tm55c = cs_sum[f"cut_trunc_matched_s0.55_a0.0_ef{ef_s}"]["med_tau_f"]
+        p70c = cs_sum[f"cut_picard_s0.70_a0.45_ef{ef_s}"]["med_tau_f"]
+        t70c = cs_sum[f"cut_trunc_s0.70_a0.45_ef{ef_s}"]["med_tau_f"]
+        tm70c = cs_sum[f"cut_trunc_matched_s0.70_a0.45_ef{ef_s}"]["med_tau_f"]
+        assert is_close(p55c / t55c, crat[ef_s]["a0_picard_over_trunc"])
+        assert is_close(tm55c / p55c, crat[ef_s]["a0_trunc_matched_over_picard"])
+        assert is_close(t70c / p70c, crat[ef_s]["a0p45_trunc_over_picard"])
+        assert is_close(tm70c / p70c, crat[ef_s]["a0p45_trunc_matched_over_picard"])
+        a0_ratios.append(p55c / t55c)
+    record("cutoff_ratios_consistent", a0_ratios[0] < a0_ratios[1] < a0_ratios[2] < a0_ratios[3], f"a0_p55_over_t55={[round(v, 1) for v in a0_ratios]}")
 
     verdict = {
         "problem": "PC-1861",
@@ -283,7 +407,10 @@ def main():
         "checks_passed": len(checks),
         "n_datasets": len(ds_raw),
         "total_new_replicas": total_reps,
+        "n_cutoff_datasets": len(cs_raw),
+        "total_cutoff_replicas": cut_reps,
         "max_stress_err": max_serr_global,
+        "max_cutoff_stress_err": max_cut_serr,
         "barrier_r2_age0": round(summary["scaling_fits"]["age_0p0"]["models"]["barrier_sc_minus_s_1p5_over_T"]["r2"], 6),
         "barrier_r2_age0p45": round(summary["scaling_fits"]["age_0p45"]["models"]["barrier_sc_minus_s_1p5_over_T"]["r2"], 6),
         "solve_fixed_cpp_sha256": cpp_sha,

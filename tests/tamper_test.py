@@ -108,6 +108,36 @@ def main():
         open(sp, "w").write(txt)
     t_case("inject_nan_summary", m8)
 
+    # 9. Break age=0.45 cutoff invariance (with rehash)
+    def m9(raw, s):
+        k = "cut_picard_s0.70_a0.45_ef8.0"
+        for rep in raw["cutoff_sensitivity"][k]["replicas"]:
+            rep["tau_f"] *= 1.5
+        s["cutoff_sensitivity"]["datasets"][k]["med_tau_f"] *= 1.5
+        s["cutoff_sensitivity"]["datasets"][k]["med_tau_f_ci95"] = [v * 1.5 for v in s["cutoff_sensitivity"]["datasets"][k]["med_tau_f_ci95"]]
+        s["cutoff_sensitivity"]["ratios_by_eps_fail"]["8.0"]["a0p45_trunc_over_picard"] /= 1.5
+        s["cutoff_sensitivity"]["ratios_by_eps_fail"]["8.0"]["a0p45_trunc_matched_over_picard"] /= 1.5
+    t_case("break_aged_cutoff_invariance", lambda cp: rewrite_raw_and_rehash(cp, m9))
+
+    # 10. Perturb age=0.0 S_final in Suite F audit (with rehash)
+    def m10(raw, s):
+        k = "kmcF_L96_s0.55_a0.0"
+        for rep in raw["datasets"][k]["replicas"]:
+            rep["S_final"] = 500
+        s["datasets"][k]["med_S_final"] = 500.0
+        s["datasets"][k]["count_S_final_eq_1"] = 0
+        s["suite_f_audits"]["age_0p0_ductile"]["by_L"]["96"]["med_S_final"] = 500.0
+        s["suite_f_audits"]["age_0p0_ductile"]["by_L"]["96"]["count_S_final_eq_1"] = 0
+    t_case("corrupt_age0_S_final_audit", lambda cp: rewrite_raw_and_rehash(cp, m10))
+
+    # 11. Flatten age=0 iso-strain slope progression in summary only
+    def m11(cp):
+        sp = os.path.join(cp, "submission", "results_summary.json")
+        s = json.load(open(sp))
+        s["scaling_fits"]["age_0p0"]["iso_strain_fits"]["med_t_at_10"]["slope"] = 3.0
+        open(sp, "w").write(json.dumps(s, indent=2, sort_keys=True) + "\n")
+    t_case("corrupt_iso_strain_slope", m11)
+
     passed = sum(1 for _, ok, _, _ in results if ok)
     for name, ok, rc, msg in results:
         print(f"[{'PASS' if ok else 'FAIL'}] {name} (rc={rc}): {msg}")
